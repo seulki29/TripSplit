@@ -110,6 +110,60 @@ describe('expenses', () => {
     expect(snap.data().amount).toBe(9999);
   });
 
+  test('an admin can reattribute an expense to another member', async () => {
+    const db = new FakeFirestore();
+    const { token: member } = await createSession(db, { role: 'member', tripId: 't1', memberId: 'm1' });
+    const { token: admin } = await createSession(db, { role: 'admin', tripId: 't1' });
+    await db.collection('trips').doc('t1').collection('members').doc('m2').set({ name: '나린' });
+    const { expenseId } = await addExpense(db, {
+      sessionToken: member, tripId: 't1', date: '2026-08-01', category: '식비', amount: 10000,
+    });
+
+    await updateExpense(db, {
+      sessionToken: admin, tripId: 't1', expenseId, patch: { enteredBy: 'm2' },
+    });
+
+    const snap = await db.collection('trips').doc('t1').collection('expenses').doc(expenseId).get();
+    expect(snap.data().enteredBy).toBe('m2');
+  });
+
+  test('reattributing to an unknown member is rejected', async () => {
+    const db = new FakeFirestore();
+    const { token: admin } = await createSession(db, { role: 'admin', tripId: 't1' });
+    await db.collection('trips').doc('t1').collection('members').doc('m1').set({ name: '가온' });
+    const { expenseId } = await addExpense(db, {
+      sessionToken: admin, tripId: 't1', date: '2026-08-01', category: '식비', amount: 10000, enteredBy: 'm1',
+    });
+
+    await expect(updateExpense(db, {
+      sessionToken: admin, tripId: 't1', expenseId, patch: { enteredBy: 'ghost' },
+    })).rejects.toThrow('MEMBER_NOT_FOUND');
+    await expect(updateExpense(db, {
+      sessionToken: admin, tripId: 't1', expenseId, patch: { enteredBy: '' },
+    })).rejects.toThrow('ENTERED_BY_REQUIRED');
+
+    const snap = await db.collection('trips').doc('t1').collection('expenses').doc(expenseId).get();
+    expect(snap.data().enteredBy).toBe('m1');
+  });
+
+  // Otherwise a member could edit their own entry and hand the payment -- and
+  // with it the credit in the settlement -- to somebody else.
+  test('a member cannot reattribute their own expense', async () => {
+    const db = new FakeFirestore();
+    const { token } = await createSession(db, { role: 'member', tripId: 't1', memberId: 'm1' });
+    await db.collection('trips').doc('t1').collection('members').doc('m2').set({ name: '나린' });
+    const { expenseId } = await addExpense(db, {
+      sessionToken: token, tripId: 't1', date: '2026-08-01', category: '식비', amount: 10000,
+    });
+
+    await expect(updateExpense(db, {
+      sessionToken: token, tripId: 't1', expenseId, patch: { enteredBy: 'm2' },
+    })).rejects.toThrow('FORBIDDEN');
+
+    const snap = await db.collection('trips').doc('t1').collection('expenses').doc(expenseId).get();
+    expect(snap.data().enteredBy).toBe('m1');
+  });
+
   test('confirmExpense requires an admin session', async () => {
     const db = new FakeFirestore();
     const { token: member } = await createSession(db, { role: 'member', tripId: 't1', memberId: 'm1' });

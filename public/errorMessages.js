@@ -17,6 +17,7 @@ const MESSAGES = {
   INVALID_PHOTO_PATH: '사진 정보가 올바르지 않습니다.',
   INVALID_MIME_TYPE: '지원하지 않는 이미지 형식입니다. (JPG/PNG만 가능)',
   INVALID_STATUS: '상태 값이 올바르지 않습니다.',
+  INVALID_LINK: '송금 링크는 http(s)로 시작하는 주소여야 합니다.',
   MEMBER_NOT_FOUND: '구성원을 찾을 수 없습니다.',
   EXPENSE_NOT_FOUND: '경비 항목을 찾을 수 없습니다.',
   TRIP_NOT_FOUND: '여행을 찾을 수 없습니다.',

@@ -1,11 +1,16 @@
 import { callFunction } from '../api.js';
 import { getSession } from '../session.js';
-import { openModal, closeModal, showToast, escapeHtml } from '../ui.js';
+import {
+  openModal, currentModalGeneration, showToast, escapeHtml, copyText,
+} from '../ui.js';
 import { formatDate } from '../format.js';
 import { categoryTag } from '../categories.js';
 import { renderTripPhotosInto } from './tripPhotos.js';
 import { renderDonutChart, renderCategoryComparison, renderComparisonDetail } from '../charts.js';
 import { buildWaypoints, renderRouteMap } from '../routeMap.js';
+import {
+  KAKAO_LINK_EXAMPLE, hasPayInfo, paySummary, renderPayMethods,
+} from '../payMethods.js';
 
 async function renderReportInto(container, slug) {
   const session = getSession();
@@ -119,30 +124,10 @@ async function renderReportInto(container, slug) {
     card.addEventListener('click', () => {
       const m = settlement.perMember.find((x) => x.id === card.dataset.memberId);
       if (!m) return;
-      const isOwn = session.memberId === m.id;
-      openModal(`${m.name} 정산 상세`, renderSettlementDetail(m, isOwn));
-      if (!isOwn) return;
-      const saveBtn = document.getElementById('sd-account-save');
-      const input = document.getElementById('sd-account');
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveBtn.click(); });
-      saveBtn.addEventListener('click', async () => {
-        saveBtn.disabled = true; saveBtn.textContent = '저장 중...';
-        try {
-          const account = input.value;
-          await callFunction('setMyAccount', { tripId: session.tripId, account });
-          m.account = account.trim() || null;
-          const line = card.querySelector('.settle-account');
-          if (line) {
-            line.textContent = m.account ? `계좌 ${m.account}` : '';
-            line.style.display = m.account ? '' : 'none';
-          }
-          closeModal();
-          showToast('계좌가 저장되었습니다', 'success');
-        } catch (err) {
-          saveBtn.disabled = false; saveBtn.textContent = '계좌 저장';
-          document.getElementById('sd-account-error').textContent = err.message;
-        }
-      });
+      // 관리자 계좌는 여행 문서에 있다 -- 관리자는 구성원이 아니라서
+      // perMember 어디에도 나타나지 않는다.
+      const admin = { account: trip.adminAccount, kakaoLink: trip.adminKakaoLink };
+      showSettlementDetail(m, { session, admin, card });
     });
   });
 
@@ -203,13 +188,47 @@ function renderPayerSummary(perMember) {
     </div>`;
 }
 
-function renderSettlementDetail(m, isOwn) {
+function renderSettlementDetail(m, { isOwn, admin }) {
   const rows = (m.breakdown || []).map((b) => `
     <tr style="border-top:1px solid var(--rule)">
       <td style="padding:0.4rem">${categoryTag(b.category)}</td>
       <td>${escapeHtml(b.merchant || '')}</td>
       <td style="text-align:right" class="mono">${b.share.toLocaleString()}원</td>
     </tr>`).join('');
+
+  // 정산은 관리자를 거쳐 돈다. (+)인 사람은 관리자에게서 받으므로 자기 계좌를
+  // 보여주고(자기 카드면 고칠 수 있게), (-)인 사람은 관리자에게 보내므로
+  // 관리자 계좌를 보여준다. 어느 쪽이든 카드 주인과 관계된 계좌 하나뿐이다 --
+  // 남의 계좌를 늘어놓으면 어디로 보내야 하는지가 묻힌다.
+  const receiveBlock = m.net > 0 ? `
+    <div class="pay-block">
+      <p class="label">받을 계좌 — 관리자가 여기로 보냅니다</p>
+      ${renderPayMethods(m, isOwn
+    ? '아직 등록한 계좌나 송금 링크가 없습니다. 아래에서 등록하세요.'
+    : '등록된 계좌나 송금 링크가 없습니다.')}
+    </div>` : '';
+
+  const sendBlock = m.net < 0 ? `
+    <div class="pay-block">
+      <p class="label">관리자에게 보내기</p>
+      ${renderPayMethods(admin, '관리자가 아직 계좌나 송금 링크를 등록하지 않았습니다.')}
+    </div>` : '';
+
+  // 입력칸은 net과 무관하게 자기 카드에만 붙인다. (+)일 때만 열어주면 확정된
+  // 지출이 하나도 없는 동안 전원이 net 0이라 아무도 계좌를 미리 등록할 수 없고,
+  // (-)로 잡힌 사람은 오타를 고칠 수도 없다. 보여주는 계좌는 여전히 카드
+  // 주인의 것 하나뿐이므로 남의 계좌가 새지 않는다.
+  const editor = isOwn ? `
+    <button type="button" class="btn btn-secondary btn-block" id="sd-edit" style="margin-top:0.8rem">${hasPayInfo(m) ? '내 입금 정보 수정' : '내 계좌·송금 링크 등록'}</button>
+    <div id="sd-form" hidden style="margin-top:0.8rem">
+      <div class="field"><label class="label">계좌</label>
+        <input class="input" id="sd-account" value="${escapeHtml(m.account || '')}" placeholder="예: 우리 1002-123-456789"></div>
+      <div class="field"><label class="label">카카오페이 송금 링크 (선택)</label>
+        <input class="input" id="sd-kakao" value="${escapeHtml(m.kakaoLink || '')}" placeholder="예: ${KAKAO_LINK_EXAMPLE}"></div>
+      <button type="button" class="btn btn-primary btn-block" id="sd-save">저장</button>
+      <p class="muted" id="sd-error" style="margin-top:0.5rem;font-size:13px"></p>
+    </div>` : '';
+
   return `
     <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
       <thead><tr style="text-align:left;font-size:11px;color:var(--ink-3)"><th style="padding:0.4rem">카테고리</th><th>상호</th><th style="text-align:right">내 분담액</th></tr></thead>
@@ -217,12 +236,95 @@ function renderSettlementDetail(m, isOwn) {
     </table></div>
     <p style="margin-top:0.8rem">내야 할 금액 <strong class="mono">${m.due.toLocaleString()}원</strong> · 실제 결제 <span class="mono">${m.paid.toLocaleString()}원</span></p>
     <p class="mono" style="font-weight:700;color:var(--${m.net >= 0 ? 'receive' : 'pay'})">차액 ${m.net >= 0 ? '+' : ''}${m.net.toLocaleString()}원</p>
-    ${m.account ? `<p class="muted" style="font-size:12px">계좌 ${escapeHtml(m.account)}</p>` : ''}
-    ${isOwn ? `
-      <div class="field" style="margin-top:0.8rem"><label class="label">내 계좌 입력/수정</label>
-        <input class="input" id="sd-account" value="${escapeHtml(m.account || '')}" placeholder="예: 우리 1002-123-456789"></div>
-      <button type="button" class="btn btn-primary btn-block" id="sd-account-save">계좌 저장</button>
-      <p class="muted" id="sd-account-error" style="margin-top:0.5rem;font-size:13px"></p>` : ''}`;
+    ${receiveBlock}${sendBlock}${editor}`;
+}
+
+/**
+ * 정산 상세 모달을 띄우고 손잡이를 붙인다.
+ *
+ * 저장에 성공하면 닫는 대신 같은 모달을 다시 그린다 — 방금 등록한 계좌가
+ * 복사 버튼으로 바뀌어 그 자리에서 보이는 편이, 창이 사라졌다가 다시 눌러
+ * 확인하는 것보다 낫다.
+ */
+function showSettlementDetail(m, { session, admin, card }) {
+  const isOwn = session.memberId === m.id;
+
+  // 모달은 오버레이 하나를 돌려쓴다. 저장을 기다리는 사이에 창을 닫았거나 다른
+  // 카드·영수증·카테고리 모달이 그 자리를 차지했다면, 거기에 이 사람의 상세를
+  // 덮어써서는 안 된다. 세대 번호는 열 때도 닫을 때도 올라가므로 그 사이
+  // 무슨 일이 있었든 한 번의 비교로 걸러진다.
+  const myGeneration = openModal(`${m.name} 정산 상세`, '');
+  const body = document.querySelector('#modal-overlay .modal-body');
+  const isStale = () => myGeneration !== currentModalGeneration();
+
+  function paint() {
+    body.innerHTML = renderSettlementDetail(m, { isOwn, admin });
+
+    body.querySelectorAll('.copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const ok = await copyText(btn.dataset.copy);
+        showToast(
+          ok ? '계좌번호를 복사했습니다' : '복사하지 못했습니다. 길게 눌러 직접 복사해주세요',
+          ok ? 'success' : 'error',
+        );
+      });
+    });
+
+    const editBtn = body.querySelector('#sd-edit');
+    if (!editBtn) return;
+    const form = body.querySelector('#sd-form');
+    editBtn.addEventListener('click', () => {
+      form.hidden = false;
+      editBtn.hidden = true;
+      body.querySelector('#sd-account').focus();
+    });
+
+    const saveBtn = body.querySelector('#sd-save');
+    ['sd-account', 'sd-kakao'].forEach((id) => {
+      body.querySelector(`#${id}`).addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') saveBtn.click();
+      });
+    });
+
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true; saveBtn.textContent = '저장 중...';
+      const typed = {
+        account: body.querySelector('#sd-account').value,
+        kakaoLink: body.querySelector('#sd-kakao').value,
+      };
+      try {
+        // 서버가 정규화한 값을 되받아 쓴다. 스킴을 붙이는 규칙이 화면에
+        // 한 벌 더 생기면 둘이 어긋나는 날이 온다.
+        const saved = await callFunction('setMyAccount', { tripId: session.tripId, ...typed });
+        // 함수는 프론트와 따로(수동으로) 배포된다. 아직 옛 백엔드가 떠 있으면
+        // 응답이 {ok:true}뿐이라, 그대로 쓰면 방금 저장한 계좌가 화면에서
+        // 사라진 것처럼 보인다 — 그 경우에는 입력한 값으로 그린다.
+        ['account', 'kakaoLink'].forEach((key) => {
+          m[key] = saved[key] !== undefined ? saved[key] : (typed[key].trim() || null);
+        });
+
+        // 카드는 모달과 무관하게 늘 갱신한다 — 저장은 실제로 됐으니까.
+        const line = card.querySelector('.settle-account');
+        if (line) {
+          line.textContent = paySummary(m);
+          line.style.display = hasPayInfo(m) ? '' : 'none';
+        }
+        showToast('입금 정보가 저장되었습니다', 'success');
+        if (!isStale()) paint();
+      } catch (err) {
+        if (isStale()) { showToast(err.message, 'error'); return; }
+        saveBtn.disabled = false; saveBtn.textContent = '저장';
+        body.querySelector('#sd-error').textContent = err.message;
+      }
+    });
+  }
+
+  paint();
+  // openModal은 비어 있는 몸통을 받았으므로 스스로 초점을 줄 곳을 찾지 못한다.
+  // aria-modal 대화상자를 열어놓고 초점을 뒤에 남겨두면 키보드·스크린리더
+  // 사용자가 갇힌다.
+  const first = body.querySelector('button, a, input');
+  if (first) first.focus();
 }
 
 function renderSettlement(perMember, isAdmin) {
@@ -234,10 +336,10 @@ function renderSettlement(perMember, isAdmin) {
             <span class="settle-badge">${m.settled ? '<span class="badge badge-locked" style="margin-left:0.4rem">입금완료</span>' : ''}</span></p>
           <p class="muted" style="font-size:12px">내야 할 금액 ${m.due.toLocaleString()}원 · 실제 지출 ${m.paid.toLocaleString()}원</p>
           <p class="mono" style="font-family:var(--f-display);font-weight:700;color:var(--${m.net >= 0 ? 'receive' : 'pay'})">${m.net >= 0 ? '+' : ''}${m.net.toLocaleString()}원</p>
-          <p class="muted settle-account" style="font-size:12px${m.account ? '' : ';display:none'}">${m.account ? '계좌 ' + escapeHtml(m.account) : ''}</p>
+          <p class="muted settle-account" style="font-size:12px${hasPayInfo(m) ? '' : ';display:none'}">${escapeHtml(paySummary(m))}</p>
           ${isAdmin ? `<button type="button" class="btn btn-secondary settle-toggle" data-id="${m.id}" data-settled="${m.settled}" style="margin-top:0.4rem">${m.settled ? '입금완료 해제' : '입금완료 표시'}</button>` : ''}
         </div>`).join('')}
     </div>`;
 }
 
-export { mount, renderReportInto };
+export { mount, renderReportInto, renderSettlementDetail };

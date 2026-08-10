@@ -1,5 +1,6 @@
 const { requireSession } = require('../lib/sessions');
 const { requireTripEditable } = require('../lib/tripStatus');
+const { normalizeLink } = require('../lib/payLinks');
 
 async function getTripSetup(db, data) {
   await requireSession(db, data.sessionToken, ['admin', 'member'], data.tripId);
@@ -25,6 +26,14 @@ async function updateTripSetup(db, data) {
   if ('period' in patch) update.period = patch.period;
   if ('location' in patch) update.location = patch.location;
   if ('lodging' in patch) update.lodging = patch.lodging;
+  // 정산은 관리자를 거쳐 돈다: (-)인 사람은 관리자에게 보내고 (+)인 사람은
+  // 관리자에게서 받는다. 그래서 받는 쪽 계좌가 여행마다 하나 필요한데,
+  // 관리자는 구성원 문서가 없으므로 여행 문서에 둔다.
+  if ('adminAccount' in patch) {
+    const account = typeof patch.adminAccount === 'string' ? patch.adminAccount.trim() : '';
+    update.adminAccount = account || null;
+  }
+  if ('adminKakaoLink' in patch) update.adminKakaoLink = normalizeLink(patch.adminKakaoLink);
 
   if (snap.data().status === 'setup') update.status = 'active';
 

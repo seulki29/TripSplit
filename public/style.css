@@ -1,5 +1,10 @@
 *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
 
+/* el.hidden = true는 브라우저 기본 스타일시트의 [hidden]{display:none}에
+   기대는데, 그 규칙은 UA 출처라 .btn{display:inline-flex} 같은 우리 규칙에
+   진다. !important 없이는 버튼·플렉스 요소가 hidden을 무시한다. */
+[hidden] { display: none !important; }
+
 :root {
   --ink: #0e0e0e;
   --ink-2: #3a3a3a;
@@ -392,13 +397,30 @@ h3 { font-size: 1.1rem; margin-bottom: 0.5rem; }
   font-family: var(--f-body);
 }
 
-/* ---- Waypoint toggle ---- */
-.btn-waypoint {
-  border: 1px solid var(--rule); background: none; border-radius: 999px;
-  padding: 0.15rem 0.5rem; font: inherit; font-size: 11px;
-  color: var(--ink-3); cursor: pointer;
+
+/* ---- 송금 수단 (정산 상세 모달) ---- */
+.pay-block {
+  margin-top: 1rem; padding-top: 0.8rem; border-top: 1px solid var(--rule);
 }
-.btn-waypoint.on {
-  background: var(--ink); color: var(--paper); border-color: var(--ink);
+.pay-block .label { margin-bottom: 0.5rem; }
+
+/* 계좌는 링크가 아니라 눌러서 복사하는 버튼이다. 폭을 꽉 채워 손가락으로
+   치기 쉽게 두고, 긴 계좌번호가 줄바꿈되도록 wrap을 허용한다. */
+.pay-account {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  width: 100%; text-align: left; cursor: pointer;
+  border: 1px dashed var(--ink-4); border-radius: var(--radius);
+  background: var(--paper-2); color: var(--ink);
+  padding: 0.6rem 0.7rem; font: inherit; font-size: 14px;
+  word-break: break-all;
 }
-.btn-waypoint:disabled { opacity: 0.5; cursor: default; }
+.pay-account:hover { border-color: var(--ink-3); background: var(--rule); }
+.pay-account:active { background: var(--ink-4); }
+.pay-copy {
+  flex: none; font-size: 11px; color: var(--ink-3);
+  border: 1px solid var(--rule); border-radius: 999px;
+  padding: 0.1rem 0.45rem; background: var(--paper);
+}
+
+.pay-links { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
+.pay-links .btn { text-decoration: none; }

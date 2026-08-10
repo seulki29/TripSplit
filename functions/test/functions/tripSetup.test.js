@@ -67,6 +67,53 @@ describe('tripSetup', () => {
     expect(snap.data().status).toBe('active');
   });
 
+  // 관리자는 구성원 문서가 없다. 정산액이 (-)인 사람이 돈을 보낼 곳이므로
+  // 여행 문서에 둔다.
+  test('updateTripSetup stores the admin account and kakaopay link', async () => {
+    const db = new FakeFirestore();
+    const tripRef = await makeTrip(db, { status: 'active' });
+    const { token } = await createSession(db, { role: 'admin', tripId: tripRef.id });
+
+    await updateTripSetup(db, {
+      sessionToken: token,
+      tripId: tripRef.id,
+      patch: { adminAccount: '  우리 1002-123-456789  ', adminKakaoLink: 'qr.kakaopay.com/Ej8J2Nj3o' },
+    });
+
+    const saved = (await tripRef.get()).data();
+    expect(saved.adminAccount).toBe('우리 1002-123-456789'); // trimmed
+    expect(saved.adminKakaoLink).toBe('https://qr.kakaopay.com/Ej8J2Nj3o');
+  });
+
+  test('updateTripSetup clears the admin account and link when sent empty', async () => {
+    const db = new FakeFirestore();
+    const tripRef = await makeTrip(db, {
+      status: 'active', adminAccount: '우리 1002', adminKakaoLink: 'https://qr.kakaopay.com/x',
+    });
+    const { token } = await createSession(db, { role: 'admin', tripId: tripRef.id });
+
+    await updateTripSetup(db, {
+      sessionToken: token, tripId: tripRef.id, patch: { adminAccount: '   ', adminKakaoLink: '' },
+    });
+
+    const saved = (await tripRef.get()).data();
+    expect(saved.adminAccount).toBeNull();
+    expect(saved.adminKakaoLink).toBeNull();
+  });
+
+  // 이 값은 리포트에서 href로 나간다.
+  test('updateTripSetup rejects an admin link that is not http(s)', async () => {
+    const db = new FakeFirestore();
+    const tripRef = await makeTrip(db, { status: 'active' });
+    const { token } = await createSession(db, { role: 'admin', tripId: tripRef.id });
+
+    await expect(updateTripSetup(db, {
+      sessionToken: token, tripId: tripRef.id, patch: { adminKakaoLink: 'javascript:alert(1)' },
+    })).rejects.toThrow('INVALID_LINK');
+
+    expect((await tripRef.get()).data().adminKakaoLink).toBeUndefined();
+  });
+
   test('updateTripSetup ignores disallowed fields like status or PIN hashes in patch', async () => {
     const db = new FakeFirestore();
     const tripRef = await makeTrip(db, { status: 'active', adminPinHash: 'original-hash' });

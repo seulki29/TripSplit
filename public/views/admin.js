@@ -6,6 +6,7 @@ import { renderScheduleInto } from './schedule.js';
 import { formatDate } from '../format.js';
 import { CATEGORIES, categoryTag, categoryMark } from '../categories.js';
 import { mountExpenseSplit } from './expenseSplit.js';
+import { KAKAO_LINK_EXAMPLE, hasPayInfo, paySummary } from '../payMethods.js';
 
 let currentTab = 'setup';
 let membersCache = [];
@@ -83,6 +84,9 @@ async function renderSetupTab(body, slug, myToken) {
     <div class="field"><label class="label">기간 종료</label><input type="date" class="input" id="setup-end" value="${escapeHtml(trip.period?.end || '')}" ${isCompleted ? 'disabled' : ''}></div>
     <div class="field"><label class="label">장소</label><input class="input" id="setup-location" value="${escapeHtml(trip.location || '')}" ${isCompleted ? 'disabled' : ''}></div>
     <div class="field"><label class="label">숙박지</label><input class="input" id="setup-lodging" value="${escapeHtml(trip.lodging || '')}" ${isCompleted ? 'disabled' : ''}></div>
+    <div class="field"><label class="label">관리자 계좌 (선택)</label><input class="input" id="setup-admin-account" value="${escapeHtml(trip.adminAccount || '')}" placeholder="예: 우리 1002-123-456789" ${isCompleted ? 'disabled' : ''}></div>
+    <div class="field"><label class="label">관리자 카카오페이 송금 링크 (선택)</label><input class="input" id="setup-admin-kakao" value="${escapeHtml(trip.adminKakaoLink || '')}" placeholder="예: ${KAKAO_LINK_EXAMPLE}" ${isCompleted ? 'disabled' : ''}></div>
+    <p class="muted" style="font-size:12px;margin-top:-0.5rem;margin-bottom:1rem">정산액이 (-)인 구성원이 자기 카드를 누르면 어디로 보낼지로 이 정보가 표시됩니다.</p>
     ${isCompleted ? '<p class="muted" style="font-size:13px">완료된 여행입니다. 편집하려면 완료를 해제하세요.</p>' : '<button type="button" class="btn btn-primary" id="setup-save">저장</button>'}`;
 
   document.getElementById('trip-status-toggle').addEventListener('click', async () => {
@@ -108,6 +112,8 @@ async function renderSetupTab(body, slug, myToken) {
             period: { start: document.getElementById('setup-start').value, end: document.getElementById('setup-end').value },
             location: document.getElementById('setup-location').value,
             lodging: document.getElementById('setup-lodging').value,
+            adminAccount: document.getElementById('setup-admin-account').value,
+            adminKakaoLink: document.getElementById('setup-admin-kakao').value,
           },
         });
         showToast('저장되었습니다', 'success');
@@ -152,7 +158,7 @@ function renderMembersList(body, slug, locked) {
     <div class="card" style="margin-bottom:0.6rem;display:flex;justify-content:space-between;align-items:center">
       <div>
         <strong>${escapeHtml(m.name)}</strong>
-        <span class="muted" style="font-size:12px;margin-left:0.5rem">가중치 ${m.weight}${m.account ? ' · 계좌 ' + escapeHtml(m.account) : ''}</span>
+        <span class="muted" style="font-size:12px;margin-left:0.5rem">가중치 ${m.weight}${hasPayInfo(m) ? ' · ' + escapeHtml(paySummary(m)) : ''}</span>
       </div>
       ${locked ? '' : `<button type="button" class="btn btn-secondary member-edit" data-id="${m.id}">수정</button>`}
     </div>`).join('');
@@ -170,12 +176,14 @@ function openMemberModal(body, slug, member) {
     <div class="field"><label class="label">이름</label><input class="input" id="mm-name" value="${escapeHtml(member?.name || '')}"></div>
     <div class="field"><label class="label">정산 가중치</label><input type="number" step="0.1" class="input" id="mm-weight" value="${member?.weight ?? 1}"></div>
     <p class="muted" style="font-size:12px;margin-top:-0.3rem;margin-bottom:0.6rem">정산 시 부담하는 비율입니다. 기본 1. 예: 자녀 2명과 함께 참여하면 3으로 설정.</p>
-    <div class="field"><label class="label">계좌 (선택)</label><input class="input" id="mm-account" value="${escapeHtml(member?.account || '')}"></div>
+    <div class="field"><label class="label">계좌 (선택)</label><input class="input" id="mm-account" value="${escapeHtml(member?.account || '')}" placeholder="예: 우리 1002-123-456789"></div>
+    <div class="field"><label class="label">카카오페이 송금 링크 (선택)</label><input class="input" id="mm-kakao" value="${escapeHtml(member?.kakaoLink || '')}" placeholder="예: ${KAKAO_LINK_EXAMPLE}"></div>
+    <p class="muted" style="font-size:12px;margin-top:-0.3rem;margin-bottom:0.6rem">정산액이 (+)라 관리자가 이 사람에게 보내줄 때 쓰는 계좌입니다. 본인이 리포트에서 직접 등록할 수도 있습니다.</p>
     <button type="button" class="btn btn-primary btn-block" id="mm-submit">${isEdit ? '저장' : '추가'}</button>
     <p class="muted" id="mm-error" style="margin-top:0.5rem;font-size:13px"></p>
   `);
 
-  ['mm-name', 'mm-weight', 'mm-account'].forEach((id) => {
+  ['mm-name', 'mm-weight', 'mm-account', 'mm-kakao'].forEach((id) => {
     document.getElementById(id).addEventListener('keydown', (e) => {
       if (e.key === 'Enter') document.getElementById('mm-submit').click();
     });
@@ -187,12 +195,21 @@ function openMemberModal(body, slug, member) {
     const name = document.getElementById('mm-name').value;
     const weight = Number(document.getElementById('mm-weight').value);
     const account = document.getElementById('mm-account').value.trim();
+    const kakaoLink = document.getElementById('mm-kakao').value.trim();
     btn.disabled = true; btn.textContent = '저장 중...';
     try {
       if (isEdit) {
-        await callFunction('updateMember', { tripId: session.tripId, memberId: member.id, patch: { name, weight, account } });
+        await callFunction('updateMember', {
+          tripId: session.tripId,
+          memberId: member.id,
+          patch: {
+            name, weight, account, kakaoLink,
+          },
+        });
       } else {
-        await callFunction('addMember', { tripId: session.tripId, name, weight, account });
+        await callFunction('addMember', {
+          tripId: session.tripId, name, weight, account, kakaoLink,
+        });
       }
       closeModal();
       try {
@@ -258,9 +275,6 @@ async function renderExpensesTab(body, slug, myToken) {
           <button type="button" class="btn btn-danger expense-delete" data-id="${e.id}">삭제</button>
         </div>`}
       </div>
-      <div style="margin-top:0.4rem">
-        <button type="button" class="btn-waypoint${e.isWaypoint ? ' on' : ''}" data-id="${e.id}" data-on="${e.isWaypoint ? '1' : ''}">📍 경유지</button>
-      </div>
       <p class="muted" style="font-size:13px;margin-top:0.4rem">${escapeHtml(e.merchant || '')} ${escapeHtml(e.detail || '')}</p>
       ${e.excludedMembers && e.excludedMembers.length ? `<p class="muted" style="font-size:12px">제외: ${escapeHtml(e.excludedMembers.map((id) => nameById[id] || '?').join(', '))}</p>` : ''}
     </div>`).join('');
@@ -296,21 +310,6 @@ async function renderExpensesTab(body, slug, myToken) {
       ev.stopPropagation();
       const exp = expenses.find((x) => x.id === btn.dataset.id);
       openAdminExpenseEditModal(body, slug, exp, members);
-    });
-  });
-  body.querySelectorAll('.btn-waypoint').forEach((btn) => {
-    btn.addEventListener('click', async (ev) => {
-      ev.stopPropagation();
-      btn.disabled = true;
-      try {
-        await callFunction('setExpenseWaypoint', {
-          tripId: session.tripId, expenseId: btn.dataset.id, isWaypoint: !btn.dataset.on,
-        });
-        await renderExpensesTab(body, slug, myToken);
-      } catch (err) {
-        btn.disabled = false;
-        showToast(err.message, 'error');
-      }
     });
   });
   body.querySelectorAll('.excl-check').forEach((chk) => {
@@ -504,6 +503,9 @@ function openAdminExpenseModal(body, slug, members) {
 function openAdminExpenseEditModal(body, slug, exp, members) {
   let category = exp.category;
   openModal('경비 수정', `
+    <div class="field"><label class="label">입력 귀속 대상</label>
+      <select class="input" id="ee-member">${members.map((m) => `<option value="${m.id}" ${m.id === exp.enteredBy ? 'selected' : ''}>${escapeHtml(m.name)}</option>`).join('')}</select>
+    </div>
     <div class="field"><label class="label">카테고리</label><div id="ee-category"></div></div>
     <div class="field"><label class="label">날짜</label><input type="date" class="input" id="ee-date" value="${escapeHtml(exp.date || '')}"></div>
     <div class="field"><label class="label">금액</label><input type="number" class="input" id="ee-amount" value="${Number(exp.amount) || ''}"></div>
@@ -536,6 +538,7 @@ function openAdminExpenseEditModal(body, slug, exp, members) {
         tripId: getSession().tripId,
         expenseId: exp.id,
         patch: {
+          enteredBy: document.getElementById('ee-member').value,
           category,
           date: document.getElementById('ee-date').value,
           amount: Number(document.getElementById('ee-amount').value),

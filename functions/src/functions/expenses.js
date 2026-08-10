@@ -107,6 +107,17 @@ async function updateExpense(db, data) {
     await assertMemberIdsExist(db, tripId, patch.excludedMembers, 'INVALID_EXCLUDED_MEMBERS');
     update.excludedMembers = patch.excludedMembers;
   }
+  // Reattributing an expense moves money between two people's settlement
+  // figures, so only an admin may do it -- a member editing their own entry
+  // could otherwise hand the payment to someone else. Same existence check as
+  // addExpense: an unknown id would leave the expense paid by nobody.
+  if ('enteredBy' in patch) {
+    if (session.role !== 'admin') throw new Error('FORBIDDEN');
+    if (!patch.enteredBy) throw new Error('ENTERED_BY_REQUIRED');
+    const memberSnap = await db.collection('trips').doc(tripId).collection('members').doc(patch.enteredBy).get();
+    if (!memberSnap.exists) throw new Error('MEMBER_NOT_FOUND');
+    update.enteredBy = patch.enteredBy;
+  }
 
   update.updatedAt = Date.now();
   await ref.update(update);

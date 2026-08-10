@@ -67,6 +67,7 @@ async function getReportData(db, data) {
   settlement.perMember = settlement.perMember.map((pm) => ({
     ...pm,
     account: byId[pm.id]?.account ?? null,
+    kakaoLink: byId[pm.id]?.kakaoLink ?? null,
     settled: byId[pm.id]?.settled ?? false,
   }));
   const days = tripDays(trip.period);
@@ -108,7 +109,13 @@ async function getReportData(db, data) {
 
   return {
     trip: {
-      name: trip.name, period: trip.period, location: trip.location, lodging: trip.lodging,
+      name: trip.name,
+      period: trip.period,
+      location: trip.location,
+      lodging: trip.lodging,
+      // 정산액이 (-)인 사람의 카드에 '어디로 보낼지'로 표시된다.
+      adminAccount: trip.adminAccount ?? null,
+      adminKakaoLink: trip.adminKakaoLink ?? null,
     },
     members,
     expenses,

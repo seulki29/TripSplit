@@ -51,6 +51,16 @@ describe('buildWaypoints', () => {
     assert.deepEqual(buildWaypoints([], [legacy]), []);
   });
 
+  // 위치 칸에 주소째로 붙여넣는 일이 흔하다. 라벨이 12자에서 잘리므로
+  // 주소를 걷어내지 않으면 노드가 전부 "경기도 광주시…"가 된다.
+  test('주소가 섞인 위치는 상호명만 라벨로 쓴다', () => {
+    const ws = buildWaypoints(
+      [sched({ placeName: '경기도 광주시 140-2 소고기 마을' })],
+      [exp({ merchant: '동문시장 제주시 관덕로14길 20' })],
+    );
+    assert.deepEqual(labels(ws), ['소고기 마을', '동문시장']);
+  });
+
   test('placeName이 빈 일정은 제외한다', () => {
     assert.deepEqual(buildWaypoints([sched({ placeName: '' })], []), []);
     assert.deepEqual(buildWaypoints([sched({ placeName: '   ' })], []), []);
@@ -192,9 +202,10 @@ describe('renderRouteMap', () => {
     const html = renderRouteMap([], opts);
     assert.ok(!html.includes('<svg'));
     assert.ok(html.includes('아직 경로에 표시할 장소가 없습니다'));
-    // 무엇을 하면 채워지는지 알려준다 — 두 경로 다 눈에 띄지 않는 기능이다.
+    // 무엇을 하면 채워지는지 알려준다 — 눈에 띄지 않는 기능이라 안내가 필요하다.
     assert.ok(html.includes('일정에 위치'));
-    assert.ok(html.includes('경유지로 표시'));
+    // 경비 목록의 경유지 토글은 없앴으므로 그 방법을 권해서는 안 된다.
+    assert.ok(!html.includes('경유지로 표시'));
   });
 
   test('경유지가 있으면 SVG를 낸다', () => {

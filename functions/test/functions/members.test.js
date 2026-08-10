@@ -18,7 +18,7 @@ describe('members', () => {
     const { memberId } = await addMember(db, { sessionToken: token, tripId: 't1', name: '슬기' });
     const snap = await db.collection('trips').doc('t1').collection('members').doc(memberId).get();
     expect(snap.data()).toEqual({
-      name: '슬기', weight: 1, account: null, settled: false,
+      name: '슬기', weight: 1, account: null, kakaoLink: null, settled: false,
     });
   });
 
@@ -47,7 +47,7 @@ describe('members', () => {
 
     const snap = await db.collection('trips').doc('t1').collection('members').doc(memberId).get();
     expect(snap.data()).toEqual({
-      name: '슬기', weight: 0.5, account: null, settled: false,
+      name: '슬기', weight: 0.5, account: null, kakaoLink: null, settled: false,
     });
   });
 
@@ -149,7 +149,7 @@ describe('members', () => {
 
     const snap = await db.collection('trips').doc('t1').collection('members').doc(memberId).get();
     expect(snap.data()).toEqual({
-      name: '슬기', weight: 2, account: null, settled: false,
+      name: '슬기', weight: 2, account: null, kakaoLink: null, settled: false,
     });
     expect(snap.data().role).toBeUndefined();
     expect(snap.data().isAdmin).toBeUndefined();
@@ -204,6 +204,61 @@ describe('members', () => {
     expect(snap.data().account).toEqual({ bank: '국민', num: '123-456', holder: '슬기' });
   });
 
+  test('addMember stores the kakaopay transfer link, defaulting it to null', async () => {
+    const db = new FakeFirestore();
+    const { token } = await createSession(db, { role: 'admin', tripId: 't1' });
+
+    const { memberId } = await addMember(db, {
+      sessionToken: token, tripId: 't1', name: '슬기', kakaoLink: 'qr.kakaopay.com/Ej8J2Nj3o',
+    });
+
+    const snap = await db.collection('trips').doc('t1').collection('members').doc(memberId).get();
+    // 스킴 없이 붙여넣는 경우가 흔해서 https://를 붙여 저장한다.
+    expect(snap.data().kakaoLink).toBe('https://qr.kakaopay.com/Ej8J2Nj3o');
+
+    const plain = await addMember(db, { sessionToken: token, tripId: 't1', name: '민수' });
+    const b = await db.collection('trips').doc('t1').collection('members').doc(plain.memberId).get();
+    expect(b.data().kakaoLink).toBeNull();
+  });
+
+  // 이 값은 리포트에서 href로 나간다. javascript: 링크가 저장되면 그대로
+  // 클릭 가능한 스크립트가 된다.
+  test('addMember rejects a transfer link that is not http(s)', async () => {
+    const db = new FakeFirestore();
+    const { token } = await createSession(db, { role: 'admin', tripId: 't1' });
+
+    await expect(addMember(db, {
+      sessionToken: token, tripId: 't1', name: '슬기', kakaoLink: 'javascript:alert(1)',
+    })).rejects.toThrow('INVALID_LINK');
+    await expect(addMember(db, {
+      sessionToken: token, tripId: 't1', name: '슬기', kakaoLink: '내 카카오페이 아이디',
+    })).rejects.toThrow('INVALID_LINK');
+
+    const members = await db.collection('trips').doc('t1').collection('members').get();
+    expect(members.docs).toHaveLength(0);
+  });
+
+  test('updateMember can set and clear the transfer link', async () => {
+    const db = new FakeFirestore();
+    const { token } = await createSession(db, { role: 'admin', tripId: 't1' });
+    const { memberId } = await addMember(db, { sessionToken: token, tripId: 't1', name: '슬기' });
+    const ref = db.collection('trips').doc('t1').collection('members').doc(memberId);
+
+    await updateMember(db, {
+      sessionToken: token, tripId: 't1', memberId, patch: { kakaoLink: 'https://qr.kakaopay.com/x' },
+    });
+    expect((await ref.get()).data().kakaoLink).toBe('https://qr.kakaopay.com/x');
+
+    await updateMember(db, {
+      sessionToken: token, tripId: 't1', memberId, patch: { kakaoLink: '' },
+    });
+    expect((await ref.get()).data().kakaoLink).toBeNull();
+
+    await expect(updateMember(db, {
+      sessionToken: token, tripId: 't1', memberId, patch: { kakaoLink: 'javascript:alert(1)' },
+    })).rejects.toThrow('INVALID_LINK');
+  });
+
   test('updateMember with a patch of only non-allowlisted fields is a no-op, not an empty write', async () => {
     const db = new FakeFirestore();
     const { token } = await createSession(db, { role: 'admin', tripId: 't1' });
@@ -221,7 +276,7 @@ describe('members', () => {
 
     const snap = await db.collection('trips').doc('t1').collection('members').doc(memberId).get();
     expect(snap.data()).toEqual({
-      name: '슬기', weight: 1, account: null, settled: false,
+      name: '슬기', weight: 1, account: null, kakaoLink: null, settled: false,
     });
   });
 
@@ -236,7 +291,7 @@ describe('members', () => {
 
     const snap = await db.collection('trips').doc('t1').collection('members').doc(memberId).get();
     expect(snap.data()).toEqual({
-      name: '슬기', weight: 1, account: null, settled: false,
+      name: '슬기', weight: 1, account: null, kakaoLink: null, settled: false,
     });
   });
 
@@ -327,7 +382,8 @@ describe('setMemberSettled', () => {
     const { token: memberTok } = await createSession(db, { role: 'member', tripId: 't1', memberId });
 
     const res = await setMyAccount(db, { sessionToken: memberTok, tripId: 't1', account: '  우리 1002-33  ' });
-    expect(res).toEqual({ ok: true });
+    // 화면이 이 응답으로 카드를 다시 그리므로 저장된 값이 그대로 돌아와야 한다.
+    expect(res).toEqual({ ok: true, account: '우리 1002-33', kakaoLink: null });
     const snap = await db.collection('trips').doc('t1').collection('members').doc(memberId).get();
     expect(snap.data().account).toBe('우리 1002-33'); // trimmed
   });
@@ -341,6 +397,52 @@ describe('setMemberSettled', () => {
     await setMyAccount(db, { sessionToken: memberTok, tripId: 't1', account: '   ' });
     const snap = await db.collection('trips').doc('t1').collection('members').doc(memberId).get();
     expect(snap.data().account).toBeNull();
+  });
+
+  test('setMyAccount stores the caller\'s own transfer link', async () => {
+    const db = new FakeFirestore();
+    const { token: adminTok } = await createSession(db, { role: 'admin', tripId: 't1' });
+    const { memberId } = await addMember(db, { sessionToken: adminTok, tripId: 't1', name: '슬기' });
+    const { token: memberTok } = await createSession(db, { role: 'member', tripId: 't1', memberId });
+    const ref = db.collection('trips').doc('t1').collection('members').doc(memberId);
+
+    await setMyAccount(db, {
+      sessionToken: memberTok,
+      tripId: 't1',
+      account: '우리 1002-33',
+      kakaoLink: 'qr.kakaopay.com/Ej8J2Nj3o',
+    });
+
+    const saved = (await ref.get()).data();
+    expect(saved.account).toBe('우리 1002-33');
+    expect(saved.kakaoLink).toBe('https://qr.kakaopay.com/Ej8J2Nj3o');
+
+    await expect(setMyAccount(db, {
+      sessionToken: memberTok, tripId: 't1', kakaoLink: 'javascript:alert(1)',
+    })).rejects.toThrow('INVALID_LINK');
+  });
+
+  // 계좌만 담아 보내던 예전 클라이언트의 호출이 링크를 지워버리면 안 된다.
+  test('setMyAccount leaves out fields the caller did not send', async () => {
+    const db = new FakeFirestore();
+    const { token: adminTok } = await createSession(db, { role: 'admin', tripId: 't1' });
+    const { memberId } = await addMember(db, {
+      sessionToken: adminTok, tripId: 't1', name: '슬기', kakaoLink: 'https://qr.kakaopay.com/abc',
+    });
+    const { token: memberTok } = await createSession(db, { role: 'member', tripId: 't1', memberId });
+    const ref = db.collection('trips').doc('t1').collection('members').doc(memberId);
+
+    await setMyAccount(db, { sessionToken: memberTok, tripId: 't1', account: '우리 1002-33' });
+
+    const saved = (await ref.get()).data();
+    expect(saved.account).toBe('우리 1002-33');
+    expect(saved.kakaoLink).toBe('https://qr.kakaopay.com/abc');
+
+    await expect(setMyAccount(db, { sessionToken: memberTok, tripId: 't1' }))
+      .resolves.toEqual({
+        ok: true, account: '우리 1002-33', kakaoLink: 'https://qr.kakaopay.com/abc',
+      });
+    expect((await ref.get()).data().account).toBe('우리 1002-33');
   });
 
   test('setMyAccount rejects an admin session (no own card)', async () => {

@@ -8,7 +8,7 @@ globalThis.document = dom.window.document;
 globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
 globalThis.FileReader = dom.window.FileReader;
 
-const { openModal, closeModal, showToast, renderChipGroup, escapeHtml, fileToBase64 } = await import('../ui.js');
+const { openModal, closeModal, currentModalGeneration, showToast, renderChipGroup, escapeHtml, fileToBase64 } = await import('../ui.js');
 
 describe('ui.js', () => {
   beforeEach(() => {
@@ -181,6 +181,32 @@ describe('ui.js', () => {
     openModal('제목2', '내용2');
     document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight' }));
     assert.equal(calls, 0);
+    closeModal();
+  });
+
+  /*
+   * 오버레이 하나를 돌려쓰기 때문에, 비동기 작업이 끝난 뒤 화면을 고쳐 그리려는
+   * 쪽은 '아직 내 모달인가'를 노드로 판별할 수 없다. 열 때도 닫을 때도 올라가는
+   * 세대 번호가 그 판별을 대신한다 -- 닫을 때도 올려야, 닫았다가 다른 모달을
+   * 연 경우(번호만 보면 열기 1회)를 놓치지 않는다.
+   */
+  test('모달 세대 번호는 열 때와 닫을 때 모두 올라간다', () => {
+    const first = openModal('A', '<p>a</p>');
+    assert.equal(currentModalGeneration(), first);
+
+    closeModal();
+    assert.notEqual(currentModalGeneration(), first);
+
+    const second = openModal('B', '<p>b</p>');
+    assert.notEqual(second, first);
+    assert.equal(currentModalGeneration(), second);
+    closeModal();
+  });
+
+  test('다른 모달이 열리면 앞선 모달의 세대 번호는 낡은 것이 된다', () => {
+    const mine = openModal('내 모달', '<p>x</p>');
+    openModal('영수증', '<img alt="r">');
+    assert.notEqual(currentModalGeneration(), mine);
     closeModal();
   });
 

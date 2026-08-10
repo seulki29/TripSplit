@@ -1,6 +1,16 @@
 let lastFocused = null;
 let escHandler = null;
 
+// 모달은 오버레이 하나를 돌려쓴다. 그래서 '지금 열려 있는 것이 내가 연 그
+// 모달인지'를 노드로는 판별할 수 없다 -- 열 때도 닫을 때도 올라가는 세대
+// 번호로 판별한다. 비동기 작업이 끝난 뒤 화면을 고쳐 그리려는 쪽에서,
+// 그새 다른 모달이 자리를 차지했는지 확인하는 데 쓴다.
+let modalGeneration = 0;
+
+function currentModalGeneration() {
+  return modalGeneration;
+}
+
 function getModalRoot() {
   let overlay = document.getElementById('modal-overlay');
   if (overlay) return overlay;
@@ -22,7 +32,10 @@ function getModalRoot() {
   return overlay;
 }
 
+// 이 모달의 세대 번호를 돌려준다. 호출부는 무시해도 되고, 나중에
+// currentModalGeneration()과 비교해 아직 자기 모달인지 확인할 수 있다.
 function openModal(titleHTML, bodyHTML, { onKeydown } = {}) {
+  modalGeneration += 1;
   const overlay = getModalRoot();
   const box = overlay.querySelector('.modal-box');
   overlay.querySelector('.modal-title').textContent = titleHTML;
@@ -40,9 +53,12 @@ function openModal(titleHTML, bodyHTML, { onKeydown } = {}) {
 
   const first = overlay.querySelector('.modal-body input, .modal-body select, .modal-body textarea, .modal-body button');
   if (first) first.focus();
+
+  return modalGeneration;
 }
 
 function closeModal() {
+  modalGeneration += 1;
   const overlay = document.getElementById('modal-overlay');
   if (overlay) overlay.classList.remove('open');
   if (escHandler) { document.removeEventListener('keydown', escHandler); escHandler = null; }
@@ -89,6 +105,41 @@ function escapeHtml(str) {
   }[c]));
 }
 
+/**
+ * 계좌번호처럼 '눌러서 복사'하는 값을 클립보드에 넣는다.
+ *
+ * navigator.clipboard는 보안 컨텍스트(https/localhost)에서만 있고, 모바일
+ * 브라우저에서는 권한이 거부되기도 한다. 그 경우를 위해 화면 밖 textarea와
+ * execCommand로 물러난다 — 옛 방식이지만 어디서나 동작한다.
+ */
+async function copyText(text) {
+  const value = String(text ?? '');
+  if (!value) return false;
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch { /* fall through to the textarea path */ }
+  }
+
+  const ta = document.createElement('textarea');
+  ta.value = value;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-1000px';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  ta.setSelectionRange(0, value.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -98,4 +149,7 @@ function fileToBase64(file) {
   });
 }
 
-export { openModal, closeModal, showToast, renderChipGroup, escapeHtml, fileToBase64 };
+export {
+  openModal, closeModal, currentModalGeneration,
+  showToast, renderChipGroup, escapeHtml, copyText, fileToBase64,
+};

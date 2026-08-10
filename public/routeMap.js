@@ -1,6 +1,7 @@
 import { escapeHtml } from './ui.js';
 import { categoryMark } from './categories.js';
 import { formatDate } from './format.js';
+import { businessName } from './placeName.js';
 
 // The route map is a retrospective diagram, not a navigational one: node
 // positions encode visit order only. The app stores no coordinates.
@@ -19,8 +20,11 @@ function buildWaypoints(schedules, expenses) {
 
   for (const s of schedules) {
     if (!s.date) continue;
-    const label = String(s.placeName ?? '').trim();
-    if (!label || URL_RE.test(label)) continue;
+    const raw = String(s.placeName ?? '').trim();
+    if (!raw || URL_RE.test(raw)) continue;
+    // 위치 칸에는 주소가 통째로 들어오는 일이 흔하다. 라벨은 12자에서
+    // 잘리므로 주소를 걷어내지 않으면 노드가 전부 "경기도 광주시…"가 된다.
+    const label = businessName(raw);
     items.push({
       label, category: s.category, date: s.date,
       sortMin: typeof s.startMin === 'number' ? s.startMin : END_OF_DAY,
@@ -29,7 +33,7 @@ function buildWaypoints(schedules, expenses) {
 
   for (const e of expenses) {
     if (e.isWaypoint !== true || !e.date) continue;
-    const label = String(e.merchant ?? '').trim();
+    const label = businessName(String(e.merchant ?? '').trim());
     if (!label) continue;
     items.push({ label, category: e.category, date: e.date, sortMin: END_OF_DAY });
   }
@@ -120,9 +124,10 @@ const LABEL_LINE = 6;
 const LABEL_MAX = 12;
 
 // SVG has no automatic text wrapping, so long place names are split by hand
-// into at most two lines. The full name goes in a <title> for desktop hover;
-// touch users see only the truncated form, which is accepted -- the untruncated
-// name is one tap away in the schedule tab.
+// into at most two lines. The untruncated LABEL goes in a <title> for desktop
+// hover -- note that is the address-stripped name, not whatever was typed into
+// the place field; the raw string stays visible in the schedule tab, which is
+// also where touch users can reach it, since they never see the hover text.
 function labelLines(label) {
   if (label.length <= LABEL_LINE) return [label];
   if (label.length <= LABEL_MAX) return [label.slice(0, LABEL_LINE), label.slice(LABEL_LINE)];
@@ -211,8 +216,10 @@ function renderNode(node, showDate) {
 
 function renderRouteMap(waypoints, { location, period } = {}) {
   if (waypoints.length === 0) {
+    // 경비 목록의 경유지 토글은 없앴다. 남은 방법은 일정의 위치뿐이므로
+    // 안내도 그것만 가리켜야 한다.
     return `<p class="muted">아직 경로에 표시할 장소가 없습니다.<br>
-      일정에 위치를 적거나, 경비 목록에서 경유지로 표시해보세요.</p>`;
+      일정에 위치를 적어보세요.</p>`;
   }
 
   const { nodes, width, height } = serpentineLayout(waypoints);

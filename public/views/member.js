@@ -6,6 +6,7 @@ import { renderScheduleInto } from './schedule.js';
 import { formatDate } from '../format.js';
 import { CATEGORIES, categoryTag, categoryMark } from '../categories.js';
 import { mountExpenseSplit } from './expenseSplit.js';
+import { hasPayInfo, paySummary } from '../payMethods.js';
 
 let currentTab = 'expenses';
 let renderToken = 0;
@@ -97,9 +98,6 @@ async function loadExpenses(body, slug, myToken) {
             <button type="button" class="btn btn-secondary member-delete" data-id="${e.id}">삭제</button>
           </div>` : ''}
         </div>
-        <div style="margin-top:0.4rem">
-          <button type="button" class="btn-waypoint${e.isWaypoint ? ' on' : ''}" data-id="${e.id}" data-on="${e.isWaypoint ? '1' : ''}">📍 경유지</button>
-        </div>
         <p class="muted" style="font-size:13px;margin-top:0.4rem">${escapeHtml(e.merchant || '')} ${escapeHtml(e.detail || '')}</p>
         ${e.excludedMembers && e.excludedMembers.length ? `<p class="muted" style="font-size:12px">제외: ${escapeHtml(e.excludedMembers.map((id) => nameById[id] || '?').join(', '))}</p>` : ''}
       </div>`;
@@ -124,23 +122,6 @@ async function loadExpenses(body, slug, myToken) {
       ev.stopPropagation();
       const exp = expenses.find((x) => x.id === btn.dataset.id);
       openMemberExpenseEditModal(body, slug, exp, members);
-    });
-  });
-
-  body.querySelectorAll('.btn-waypoint').forEach((btn) => {
-    btn.addEventListener('click', async (ev) => {
-      // The card itself opens the receipt popup; don't trigger that too.
-      ev.stopPropagation();
-      btn.disabled = true;
-      try {
-        await callFunction('setExpenseWaypoint', {
-          tripId: session.tripId, expenseId: btn.dataset.id, isWaypoint: !btn.dataset.on,
-        });
-        await loadExpenses(body, slug, myToken);
-      } catch (err) {
-        btn.disabled = false;
-        showToast(err.message, 'error');
-      }
     });
   });
 
@@ -179,7 +160,7 @@ async function renderMembersTab(body, slug, myToken) {
   body.innerHTML = members.map((m) => `
     <div class="card" style="margin-bottom:0.6rem">
       <strong>${escapeHtml(m.name)}</strong>
-      <span class="muted" style="font-size:12px;margin-left:0.5rem">가중치 ${m.weight}${m.account ? ' · 계좌 ' + escapeHtml(m.account) : ''}</span>
+      <span class="muted" style="font-size:12px;margin-left:0.5rem">가중치 ${m.weight}${hasPayInfo(m) ? ' · ' + escapeHtml(paySummary(m)) : ''}</span>
     </div>`).join('');
 }
 

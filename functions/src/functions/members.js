@@ -1,5 +1,6 @@
 const { requireSession } = require('../lib/sessions');
 const { requireTripEditable } = require('../lib/tripStatus');
+const { normalizeLink } = require('../lib/payLinks');
 
 async function addMember(db, data) {
   await requireSession(db, data.sessionToken, ['admin'], data.tripId);
@@ -21,6 +22,7 @@ async function addMember(db, data) {
     name,
     weight,
     account: data.account || null,
+    kakaoLink: normalizeLink(data.kakaoLink),
     settled: false,
   });
 
@@ -54,6 +56,7 @@ async function updateMember(db, data) {
     update.weight = patch.weight;
   }
   if (patch.account !== undefined) update.account = patch.account;
+  if (patch.kakaoLink !== undefined) update.kakaoLink = normalizeLink(patch.kakaoLink);
 
   // Firestore rejects an empty update map ("At least one field must be
   // updated."), so a no-op patch has to short-circuit rather than write.
@@ -82,6 +85,13 @@ async function setMemberSettled(db, data) {
   return { ok: true };
 }
 
+/**
+ * 정산액이 (+)인 사람이 자기 카드에서 직접 고치는 입금 정보 — 관리자가 이
+ * 계좌로 보내준다. 계좌번호와 카카오페이 송금 링크를 받는다.
+ *
+ * 보낸 키만 건드린다. 계좌만 담긴 예전 클라이언트의 호출이 링크를 지워버리면
+ * 안 되기 때문이다.
+ */
 async function setMyAccount(db, data) {
   const { tripId, account } = data;
   // member-only: an admin has no own settlement card. requireSession with
@@ -92,9 +102,27 @@ async function setMyAccount(db, data) {
   const snap = await memberRef.get();
   if (!snap.exists) throw new Error('MEMBER_NOT_FOUND');
 
-  const trimmed = typeof account === 'string' ? account.trim() : '';
-  await memberRef.update({ account: trimmed || null });
-  return { ok: true };
+  const update = {};
+  if (account !== undefined) {
+    const trimmed = typeof account === 'string' ? account.trim() : '';
+    update.account = trimmed || null;
+  }
+  if (data.kakaoLink !== undefined) update.kakaoLink = normalizeLink(data.kakaoLink);
+
+  // Firestore rejects an empty update map, so a call carrying nothing to
+  // change has to skip the write -- but it still answers with the stored
+  // values, because the caller redraws its card from this response.
+  if (Object.keys(update).length > 0) await memberRef.update(update);
+
+  // The link comes back normalised (a bare 'qr.kakaopay.com/x' is stored with
+  // its scheme), so the screen shows what was actually saved rather than what
+  // was typed -- no second copy of normalizeLink on the client.
+  const saved = { ...snap.data(), ...update };
+  return {
+    ok: true,
+    account: saved.account ?? null,
+    kakaoLink: saved.kakaoLink ?? null,
+  };
 }
 
 module.exports = {
