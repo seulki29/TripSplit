@@ -14,7 +14,7 @@ globalThis.localStorage = makeFakeLocalStorage();
 globalThis.location = { hostname: 'localhost', href: '', reload: mock.fn() };
 
 const { setSession } = await import('../session.js');
-const { callFunction } = await import('../api.js');
+const { callFunction, peekCall, clearCallCache } = await import('../api.js');
 const { errorMessageFor } = await import('../errorMessages.js');
 
 function fakeFetchOnce(status, body) {
@@ -212,5 +212,93 @@ describe('logout', () => {
 
     assert.equal(getSession(), null);
     assert.equal(globalThis.location.reload.mock.callCount(), 1);
+  });
+});
+
+describe('읽기 캐시', () => {
+  beforeEach(() => {
+    globalThis.localStorage = makeFakeLocalStorage();
+    clearCallCache();
+  });
+
+  test('읽기 전용 콜러블의 결과를 담아 두고 peekCall로 꺼낸다', async () => {
+    globalThis.fetch = fakeFetchOnce(200, { result: [{ id: 'm1' }] });
+    await callFunction('listMembers', { tripId: 't1' });
+
+    assert.deepEqual(peekCall('listMembers', { tripId: 't1' }), {
+      value: [{ id: 'm1' }],
+      fresh: true,
+    });
+  });
+
+  test('부른 적 없는 것은 null이다', () => {
+    assert.equal(peekCall('listMembers', { tripId: 't1' }), null);
+  });
+
+  test('인자가 다르면 다른 항목이다', async () => {
+    globalThis.fetch = fakeFetchOnce(200, { result: ['t1의 경비'] });
+    await callFunction('listExpenses', { tripId: 't1' });
+
+    assert.deepEqual(peekCall('listExpenses', { tripId: 't1' }).value, ['t1의 경비']);
+    assert.equal(peekCall('listExpenses', { tripId: 't2' }), null);
+  });
+
+  test('서버 상태를 바꾸는 호출이 성공하면 캐시를 통째로 버린다', async () => {
+    globalThis.fetch = fakeFetchOnce(200, { result: [{ id: 'm1' }] });
+    await callFunction('listMembers', { tripId: 't1' });
+
+    globalThis.fetch = fakeFetchOnce(200, { result: { ok: true } });
+    await callFunction('addExpense', { tripId: 't1', amount: 1000 });
+
+    assert.equal(peekCall('listMembers', { tripId: 't1' }), null);
+  });
+
+  test('실패한 호출은 캐시를 건드리지 않는다', async () => {
+    globalThis.fetch = fakeFetchOnce(200, { result: [{ id: 'm1' }] });
+    await callFunction('listMembers', { tripId: 't1' });
+
+    globalThis.fetch = fakeFetchOnce(400, { error: { status: 'INVALID_ARGUMENT', message: 'BAD' } });
+    await assert.rejects(() => callFunction('addExpense', { tripId: 't1' }));
+
+    assert.ok(peekCall('listMembers', { tripId: 't1' }));
+  });
+
+  // 영수증 URL은 부를 때마다 달라지는 서명 링크라 담아 두지 않지만, 서버
+  // 상태를 바꾸지도 않는다 -- 영수증 한 번 열었다고 탭 데이터를 버리면
+  // 그때마다 다시 불러야 한다.
+  test('담아 두지 않는 읽기는 캐시를 버리지도 않는다', async () => {
+    globalThis.fetch = fakeFetchOnce(200, { result: [{ id: 'm1' }] });
+    await callFunction('listMembers', { tripId: 't1' });
+
+    globalThis.fetch = fakeFetchOnce(200, { result: { url: 'https://signed/1' } });
+    await callFunction('getReceiptUrl', { tripId: 't1', expenseId: 'e1' });
+
+    assert.ok(peekCall('listMembers', { tripId: 't1' }));
+    assert.equal(peekCall('getReceiptUrl', { tripId: 't1', expenseId: 'e1' }), null);
+  });
+
+  test('오래된 항목은 값은 그대로 주되 fresh가 아니다', async () => {
+    const realNow = Date.now;
+    globalThis.fetch = fakeFetchOnce(200, { result: [{ id: 'm1' }] });
+    await callFunction('listMembers', { tripId: 't1' });
+
+    Date.now = () => realNow() + 60000;
+    try {
+      const hit = peekCall('listMembers', { tripId: 't1' });
+      assert.deepEqual(hit.value, [{ id: 'm1' }]);
+      assert.equal(hit.fresh, false);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('다시 부르면 담긴 값이 갱신된다', async () => {
+    globalThis.fetch = fakeFetchOnce(200, { result: ['옛것'] });
+    await callFunction('listMembers', { tripId: 't1' });
+
+    globalThis.fetch = fakeFetchOnce(200, { result: ['새것'] });
+    await callFunction('listMembers', { tripId: 't1' });
+
+    assert.deepEqual(peekCall('listMembers', { tripId: 't1' }).value, ['새것']);
   });
 });

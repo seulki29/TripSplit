@@ -91,6 +91,16 @@ h3 { font-size: 1.1rem; margin-bottom: 0.5rem; }
 }
 .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
 
+/* 탭이 바뀔 때 새 내용이 들어온 방향으로 짧게 밀려 들어온다 -- 손가락으로
+   밀어 넘겼을 때 뭔가 넘어갔다는 신호가 된다. */
+@keyframes tab-in-next { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
+@keyframes tab-in-prev { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: none; } }
+.tab-body-next { animation: tab-in-next 180ms ease-out; }
+.tab-body-prev { animation: tab-in-prev 180ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .tab-body-next, .tab-body-prev { animation: none; }
+}
+
 /* ── CHIPS (category selector) ── */
 .chip-group { display: flex; gap: 0.4rem; flex-wrap: wrap; }
 .chip {

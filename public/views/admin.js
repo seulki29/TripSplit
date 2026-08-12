@@ -1,4 +1,4 @@
-import { callFunction, logout } from '../api.js';
+import { callFunction, peekCall, logout } from '../api.js';
 import { getSession } from '../session.js';
 import { openModal, closeModal, showToast, renderChipGroup, escapeHtml, fileToBase64 } from '../ui.js';
 import { renderReportInto } from './report.js';
@@ -7,11 +7,17 @@ import { formatDate } from '../format.js';
 import { CATEGORIES, categoryTag, categoryMark } from '../categories.js';
 import { mountExpenseSplit } from './expenseSplit.js';
 import { KAKAO_LINK_EXAMPLE, hasPayInfo, paySummary } from '../payMethods.js';
+import { bindTabs } from '../tabNav.js';
+
+// 화면에 놓인 순서. 손가락으로 밀 때 어느 쪽이 '다음'인지가 이 순서다.
+const TABS = ['setup', 'members', 'expenses', 'schedule', 'report'];
 
 let currentTab = 'setup';
 let membersCache = [];
 let renderToken = 0;
 let exclusionMode = false;
+// 마지막으로 옮겨 간 방향('next' | 'prev'). 첫 렌더에서는 없다.
+let lastDirection = null;
 
 function mount(root, { slug }) {
   const session = getSession();
@@ -43,14 +49,16 @@ function render(root, slug) {
 
   document.getElementById('admin-logout').addEventListener('click', logout);
 
-  root.querySelectorAll('.tab').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      currentTab = tab.dataset.tab;
-      render(root, slug);
-    });
+  bindTabs(root.querySelector('.container'), {
+    tabs: TABS,
+    current: currentTab,
+    onSelect: (next) => selectTab(root, slug, next),
   });
 
   const body = root.querySelector('#admin-tab-body');
+  if (lastDirection) body.className = `tab-body-${lastDirection}`;
+  // 캐시가 있는 탭은 아래 렌더러가 첫 await 전에 이 자리를 덮는다 -- 그런
+  // 경우 이 문구는 한 프레임도 화면에 나오지 않는다.
   body.innerHTML = '<p class="muted">불러오는 중...</p>';
   if (currentTab === 'setup') renderSetupTab(body, slug, myToken);
   else if (currentTab === 'members') renderMembersTab(body, slug, myToken);
@@ -59,11 +67,30 @@ function render(root, slug) {
   else renderExpensesTab(body, slug, myToken);
 }
 
+function selectTab(root, slug, next) {
+  if (next === currentTab) return;
+  lastDirection = TABS.indexOf(next) > TABS.indexOf(currentTab) ? 'next' : 'prev';
+  currentTab = next;
+  render(root, slug);
+}
+
 async function renderSetupTab(body, slug, myToken) {
   const session = getSession();
+  const args = { tripId: session.tripId };
+
+  // 여기는 목록이 아니라 입력 폼이다. 다른 탭처럼 '캐시로 먼저 그리고 뒤에서
+  // 덮는' 방식을 쓰면, 응답이 늦게 도착했을 때 사용자가 그새 고쳐 넣은 값을
+  // 지워 버린다. 그래서 캐시가 확실히 최신일 때만 그대로 쓰고, 아니면
+  // 평소대로 불러온 뒤 한 번만 그린다.
+  const hit = peekCall('getTripSetup', args);
+  if (hit?.fresh) {
+    paintSetup(body, slug, hit.value);
+    return;
+  }
+
   let trip;
   try {
-    trip = await callFunction('getTripSetup', { tripId: session.tripId });
+    trip = await callFunction('getTripSetup', args);
   } catch (err) {
     if (myToken !== renderToken) return;
     body.innerHTML = `<p class="muted">불러오지 못했습니다: ${escapeHtml(err.message)}</p><button type="button" class="btn btn-secondary" id="tab-retry">다시 시도</button>`;
@@ -71,7 +98,11 @@ async function renderSetupTab(body, slug, myToken) {
     return;
   }
   if (myToken !== renderToken) return;
+  paintSetup(body, slug, trip);
+}
 
+function paintSetup(body, slug, trip) {
+  const session = getSession();
   const isCompleted = trip.status === 'completed';
   body.innerHTML = `
     <div class="card" style="margin-bottom:1rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem">
@@ -128,19 +159,39 @@ async function renderSetupTab(body, slug, myToken) {
 
 async function renderMembersTab(body, slug, myToken) {
   const session = getSession();
-  let trip;
+  const args = { tripId: session.tripId };
+
+  // 첫 await 앞에서 캐시로 먼저 그린다 -- 탭을 오갈 때 '불러오는 중...'이
+  // 한 프레임도 보이지 않는다. 오래됐으면 아래에서 다시 불러 덮는다.
+  const hitMembers = peekCall('listMembers', args);
+  const hitTrip = peekCall('getTripSetup', args);
+  const painted = !!(hitMembers && hitTrip);
+  if (painted) paintMembersTab(body, slug, hitMembers.value, hitTrip.value);
+  if (painted && hitMembers.fresh && hitTrip.fresh) return;
+
+  let members, trip;
   try {
-    [membersCache, trip] = await Promise.all([
-      callFunction('listMembers', { tripId: session.tripId }),
-      callFunction('getTripSetup', { tripId: session.tripId }),
+    [members, trip] = await Promise.all([
+      callFunction('listMembers', args),
+      callFunction('getTripSetup', args),
     ]);
   } catch (err) {
     if (myToken !== renderToken) return;
+    // 캐시로 그려 둔 목록이 있으면 그대로 둔다 -- 뒤에서 새로 고치려던
+    // 시도가 실패했다고 보고 있던 것을 지울 이유가 없다.
+    if (painted) return;
     body.innerHTML = `<p class="muted">불러오지 못했습니다: ${escapeHtml(err.message)}</p><button type="button" class="btn btn-secondary" id="tab-retry">다시 시도</button>`;
     body.querySelector('#tab-retry').addEventListener('click', () => renderMembersTab(body, slug, myToken));
     return;
   }
   if (myToken !== renderToken) return;
+  paintMembersTab(body, slug, members, trip);
+}
+
+function paintMembersTab(body, slug, members, trip) {
+  // 구성원 목록은 이 뷰 곳곳(수정 모달, 목록 다시 그리기)에서 쓰므로
+  // 그릴 때마다 모듈 캐시도 같이 맞춘다.
+  membersCache = members;
 
   const locked = trip.status === 'completed';
   body.innerHTML = `
@@ -227,21 +278,43 @@ function openMemberModal(body, slug, member) {
 
 async function renderExpensesTab(body, slug, myToken) {
   const session = getSession();
+  const tripArgs = { tripId: session.tripId };
+  const memberArgs = { slug };
+
+  // 첫 await 앞에서 캐시로 먼저 그린다. 오래됐으면 아래에서 다시 불러 덮는다.
+  const hits = [
+    peekCall('listExpenses', tripArgs),
+    peekCall('listMembersForLogin', memberArgs),
+    peekCall('getTripSetup', tripArgs),
+  ];
+  const painted = hits.every(Boolean);
+  if (painted) paintExpensesTab(body, slug, myToken, ...hits.map((h) => h.value));
+  if (painted && hits.every((h) => h.fresh)) return;
+
   let expenses, members, trip;
   try {
     [expenses, members, trip] = await Promise.all([
-      callFunction('listExpenses', { tripId: session.tripId }),
-      callFunction('listMembersForLogin', { slug }),
-      callFunction('getTripSetup', { tripId: session.tripId }),
+      callFunction('listExpenses', tripArgs),
+      callFunction('listMembersForLogin', memberArgs),
+      callFunction('getTripSetup', tripArgs),
     ]);
   } catch (err) {
     if (myToken !== renderToken) return;
+    // 캐시로 그려 둔 목록이 있으면 그대로 둔다.
+    if (painted) return;
     body.innerHTML = `<p class="muted">불러오지 못했습니다: ${escapeHtml(err.message)}</p><button type="button" class="btn btn-secondary" id="tab-retry">다시 시도</button>`;
     body.querySelector('#tab-retry').addEventListener('click', () => renderExpensesTab(body, slug, myToken));
     return;
   }
   if (myToken !== renderToken) return;
+  // 제외설정 중에 체크해 둔 것이 있으면 덮지 않는다 -- 뒤늦게 도착한 응답이
+  // 사용자가 골라 놓은 경비를 지워 버리면 안 된다.
+  if (painted && body.querySelector('.excl-check:checked')) return;
+  paintExpensesTab(body, slug, myToken, expenses, members, trip);
+}
 
+function paintExpensesTab(body, slug, myToken, expenses, members, trip) {
+  const session = getSession();
   const nameById = Object.fromEntries(members.map((m) => [m.id, m.name]));
   const locked = trip.status === 'completed';
 

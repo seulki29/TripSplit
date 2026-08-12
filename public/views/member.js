@@ -1,4 +1,4 @@
-import { callFunction, logout } from '../api.js';
+import { callFunction, peekCall, logout } from '../api.js';
 import { getSession } from '../session.js';
 import { openModal, closeModal, showToast, renderChipGroup, escapeHtml, fileToBase64 } from '../ui.js';
 import { renderReportInto } from './report.js';
@@ -7,9 +7,16 @@ import { formatDate } from '../format.js';
 import { CATEGORIES, categoryTag, categoryMark } from '../categories.js';
 import { mountExpenseSplit } from './expenseSplit.js';
 import { hasPayInfo, paySummary } from '../payMethods.js';
+import { bindTabs } from '../tabNav.js';
+
+// 화면에 놓인 순서. 손가락으로 밀 때 어느 쪽이 '다음'인지가 이 순서다.
+const TABS = ['expenses', 'members', 'schedule', 'report'];
 
 let currentTab = 'expenses';
 let renderToken = 0;
+// 마지막으로 옮겨 간 방향('next' | 'prev'). 첫 렌더에서는 없다 -- 처음
+// 들어온 화면이 어디선가 밀려 들어올 이유가 없다.
+let lastDirection = null;
 
 function mount(root, { slug }) {
   const session = getSession();
@@ -40,19 +47,28 @@ function render(root, slug) {
 
   document.getElementById('member-logout').addEventListener('click', logout);
 
-  root.querySelectorAll('.tab').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      currentTab = tab.dataset.tab;
-      render(root, slug);
-    });
+  bindTabs(root.querySelector('.container'), {
+    tabs: TABS,
+    current: currentTab,
+    onSelect: (next) => selectTab(root, slug, next),
   });
 
   const body = root.querySelector('#member-tab-body');
+  if (lastDirection) body.className = `tab-body-${lastDirection}`;
+  // 캐시가 있는 탭은 아래 렌더러가 첫 await 전에 이 자리를 덮는다 -- 그런
+  // 경우 이 문구는 한 프레임도 화면에 나오지 않는다.
   body.innerHTML = '<p class="muted">불러오는 중...</p>';
   if (currentTab === 'members') renderMembersTab(body, slug, myToken);
   else if (currentTab === 'schedule') renderScheduleInto(body, slug);
   else if (currentTab === 'report') renderReportInto(body, slug);
   else renderExpensesTab(body, slug, myToken);
+}
+
+function selectTab(root, slug, next) {
+  if (next === currentTab) return;
+  lastDirection = TABS.indexOf(next) > TABS.indexOf(currentTab) ? 'next' : 'prev';
+  currentTab = next;
+  render(root, slug);
 }
 
 async function renderExpensesTab(body, slug, myToken) {
@@ -64,19 +80,38 @@ async function renderExpensesTab(body, slug, myToken) {
 
 async function loadExpenses(body, slug, myToken) {
   const session = getSession();
+  const expenseArgs = { tripId: session.tripId };
+  const memberArgs = { slug };
+
+  // 첫 await 앞에서 캐시로 먼저 그린다. 탭을 오갈 때 목록이 곧바로 보이고,
+  // 캐시가 오래됐으면 아래에서 다시 불러 덮는다.
+  const hitExpenses = peekCall('listExpenses', expenseArgs);
+  const hitMembers = peekCall('listMembersForLogin', memberArgs);
+  const painted = !!(hitExpenses && hitMembers);
+  if (painted) paintExpenses(body, slug, myToken, hitExpenses.value, hitMembers.value);
+  if (painted && hitExpenses.fresh && hitMembers.fresh) return;
+
   let expenses, members;
   try {
     [expenses, members] = await Promise.all([
-      callFunction('listExpenses', { tripId: session.tripId }),
-      callFunction('listMembersForLogin', { slug }),
+      callFunction('listExpenses', expenseArgs),
+      callFunction('listMembersForLogin', memberArgs),
     ]);
   } catch (err) {
     if (myToken !== renderToken) return;
+    // 캐시로 그려 둔 목록이 이미 화면에 있으면 그대로 둔다 -- 뒤에서 최신으로
+    // 고치려던 시도가 실패했다고 보고 있던 것을 지울 이유가 없다.
+    if (painted) return;
     body.querySelector('#member-expenses-list').innerHTML = `<p class="muted">불러오지 못했습니다: ${escapeHtml(err.message)}</p><button type="button" class="btn btn-secondary" id="me-retry">다시 시도</button>`;
     body.querySelector('#me-retry').addEventListener('click', () => loadExpenses(body, slug, myToken));
     return;
   }
   if (myToken !== renderToken) return;
+  paintExpenses(body, slug, myToken, expenses, members);
+}
+
+function paintExpenses(body, slug, myToken, expenses, members) {
+  const session = getSession();
   const nameById = Object.fromEntries(members.map((m) => [m.id, m.name]));
 
   body.querySelector('#member-expenses-list').innerHTML = expenses.map((e) => {
@@ -137,8 +172,8 @@ async function loadExpenses(body, slug, myToken) {
   });
 
   // The add button is created once by renderExpensesTab and survives every
-  // loadExpenses call, so assignment -- not addEventListener -- is what keeps
-  // one handler on it instead of one per reload.
+  // repaint, so assignment -- not addEventListener -- is what keeps one handler
+  // on it instead of one per reload.
   const addBtn = body.querySelector('#member-add-expense');
   addBtn.disabled = false;
   addBtn.onclick = () => openExpenseModal(body, slug, members);
@@ -146,17 +181,29 @@ async function loadExpenses(body, slug, myToken) {
 
 async function renderMembersTab(body, slug, myToken) {
   const session = getSession();
+  const args = { tripId: session.tripId };
+
+  // 첫 await 앞에서 캐시로 먼저 그린다. 오래됐으면 아래에서 다시 불러 덮는다.
+  const hit = peekCall('listMembers', args);
+  if (hit) paintMembers(body, hit.value);
+  if (hit?.fresh) return;
+
   let members;
   try {
-    members = await callFunction('listMembers', { tripId: session.tripId });
+    members = await callFunction('listMembers', args);
   } catch (err) {
     if (myToken !== renderToken) return;
+    // 캐시로 그려 둔 목록이 있으면 그대로 둔다.
+    if (hit) return;
     body.innerHTML = `<p class="muted">불러오지 못했습니다: ${escapeHtml(err.message)}</p><button type="button" class="btn btn-secondary" id="tab-retry">다시 시도</button>`;
     body.querySelector('#tab-retry').addEventListener('click', () => renderMembersTab(body, slug, myToken));
     return;
   }
   if (myToken !== renderToken) return;
+  paintMembers(body, members);
+}
 
+function paintMembers(body, members) {
   body.innerHTML = members.map((m) => `
     <div class="card" style="margin-bottom:0.6rem">
       <strong>${escapeHtml(m.name)}</strong>

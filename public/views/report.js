@@ -1,4 +1,4 @@
-import { callFunction } from '../api.js';
+import { callFunction, peekCall } from '../api.js';
 import { getSession } from '../session.js';
 import {
   openModal, currentModalGeneration, showToast, escapeHtml, copyText,
@@ -14,7 +14,17 @@ import {
 
 async function renderReportInto(container, slug) {
   const session = getSession();
-  container.innerHTML = '<p class="muted">불러오는 중...</p>';
+  const args = { tripId: session.tripId };
+
+  // 첫 await 앞에서 캐시로 먼저 그린다 -- 리포트는 이 앱에서 가장 무거운
+  // 호출이라, 탭을 오갈 때마다 몇 초씩 빈 화면을 보게 되는 곳이 여기다.
+  // 캐시가 오래됐으면 그려 둔 채로 뒤에서 다시 불러 덮는다.
+  const hitData = peekCall('getReportData', args);
+  const hitSchedules = peekCall('listSchedules', args);
+  const painted = !!(hitData && hitSchedules);
+  if (painted) paintReport(container, hitData.value, hitSchedules.value);
+  else container.innerHTML = '<p class="muted">불러오는 중...</p>';
+  if (painted && hitData.fresh && hitSchedules.fresh) return;
 
   let data, scheduleData;
   try {
@@ -28,15 +38,27 @@ async function renderReportInto(container, slug) {
     // when absent -- so it has a strictly larger failure surface than the read
     // beside it and deserves a softer landing.
     [data, scheduleData] = await Promise.all([
-      callFunction('getReportData', { tripId: session.tripId }),
-      callFunction('listSchedules', { tripId: session.tripId }).catch(() => ({ schedules: [] })),
+      callFunction('getReportData', args),
+      callFunction('listSchedules', args).catch(() => ({ schedules: [] })),
     ]);
   } catch (err) {
+    // 캐시로 그려 둔 리포트가 화면에 있으면 그대로 둔다 -- 뒤에서 새로
+    // 고치려던 시도가 실패했다고 보고 있던 리포트를 지울 이유가 없다.
+    if (painted) return;
     container.innerHTML = `<p class="muted">리포트를 불러오지 못했습니다: ${escapeHtml(err.message)}</p><button type="button" class="btn btn-secondary" id="report-retry">다시 시도</button>`;
     const rb = container.querySelector('#report-retry');
     if (rb) rb.addEventListener('click', () => renderReportInto(container, slug));
     return;
   }
+
+  // 리포트는 표·도넛·경로지도까지 통째로 다시 그린다. 내용이 그대로인데도
+  // 다시 그리면 읽고 있는 화면이 한 번 번쩍이므로, 달라진 게 없으면 둔다.
+  if (painted && JSON.stringify([data, scheduleData]) === JSON.stringify([hitData.value, hitSchedules.value])) return;
+  paintReport(container, data, scheduleData);
+}
+
+function paintReport(container, data, scheduleData) {
+  const session = getSession();
   const {
     trip, members, expenses, settlement,
     tripDays, currentCategoryPerDay, groupCategoryPerDayAverages, tripsInComparison,
@@ -131,7 +153,7 @@ async function renderReportInto(container, slug) {
     });
   });
 
-  await renderTripPhotosInto(container.querySelector('#report-photos'), session.tripId);
+  renderTripPhotosInto(container.querySelector('#report-photos'), session.tripId);
 }
 
 function mount(root, { slug }) {
