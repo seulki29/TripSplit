@@ -46,11 +46,14 @@ function touch(type, points) {
 }
 
 // 손가락을 왼쪽으로 밀면 다음 탭, 오른쪽으로 밀면 이전 탭.
-function swipe(direction) {
-  const el = document.querySelector('#member-tab-body');
+function swipeOn(el, direction) {
   const [from, to] = direction === 'left' ? [300, 180] : [180, 300];
   el.dispatchEvent(touch('touchstart', [{ clientX: from, clientY: 200 }]));
   el.dispatchEvent(touch('touchend', [{ clientX: to, clientY: 204 }]));
+}
+
+function swipe(direction) {
+  swipeOn(document.querySelector('#member-tab-body'), direction);
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -112,6 +115,22 @@ describe('member 탭 전환', () => {
 
     assert.equal(activeTab(), 'members');
     assert.match(bodyText(), /민수/);
+  });
+
+  // 목록이 짧으면 그 아래는 빈 자리다. 손가락이 닿는 곳은 탭 내용이 아니라
+  // 컨테이너이므로, 리스너가 컨테이너에 걸려 있어야 거기서 민 것도 잡힌다.
+  // (그 빈 자리가 컨테이너 안에 들어오게 하는 것은 .tab-view의 min-height다.)
+  test('내용 아래 빈 자리에서 밀어도 탭이 넘어간다', async () => {
+    document.querySelector('.tab[data-tab="expenses"]').click();
+    await settle();
+
+    const container = document.querySelector('.container');
+    assert.ok(container.classList.contains('tab-view'));
+
+    swipeOn(container, 'left');
+    await settle();
+
+    assert.equal(activeTab(), 'members');
   });
 
   test('경비를 넣는 등 서버를 바꾸면 캐시가 풀려 다시 불러온다', async () => {

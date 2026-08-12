@@ -95,6 +95,12 @@ h3 { font-size: 1.1rem; margin-bottom: 0.5rem; }
    밀어 넘겼을 때 뭔가 넘어갔다는 신호가 된다. */
 @keyframes tab-in-next { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
 @keyframes tab-in-prev { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: none; } }
+/* 탭 뷰는 내용이 짧아도 화면 높이만큼 자리를 차지한다. 목록 아래 남는
+   빈 자리에서 민 것도 탭 전환으로 잡히려면, 그 빈 자리가 스와이프를 듣는
+   컨테이너 안에 있어야 한다 -- 밖이면 손가락이 <html>에 닿을 뿐이다.
+   dvh를 모르는 브라우저는 앞줄의 vh에 남는다. */
+.tab-view { min-height: 100vh; min-height: 100dvh; }
+
 .tab-body-next { animation: tab-in-next 180ms ease-out; }
 .tab-body-prev { animation: tab-in-prev 180ms ease-out; }
 @media (prefers-reduced-motion: reduce) {
